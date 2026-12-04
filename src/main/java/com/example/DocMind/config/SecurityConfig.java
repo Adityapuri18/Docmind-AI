@@ -2,6 +2,7 @@ package com.example.DocMind.config;
 
 
 import com.example.DocMind.entity.Role;
+import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -41,13 +42,22 @@ public class SecurityConfig {
                 .authorizeHttpRequests(
                         auth ->
                                 auth
+                                        // Allow internal asynchronous dispatches for SSE
+                                        .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
+
                                         .requestMatchers(
                                                 "/api/v1/auth/**",
                                                 "/v3/api-docs/**",
                                                 "/swagger-ui/**",
-                                                "/swagger-ui.html").permitAll()
-                                        .requestMatchers("/api/v1/admin/**").hasRole(Role.ADMIN.toString())
-                                        .requestMatchers("/api/v1/**").hasRole(Role.USER.toString())
+                                                "/swagger-ui.html"
+                                        ).permitAll()
+
+                                        .requestMatchers("/api/v1/admin/**")
+                                        .hasRole(Role.ADMIN.toString())
+
+                                        .requestMatchers("/api/v1/**")
+                                        .hasRole(Role.USER.toString())
+
                                         .anyRequest().authenticated()
                 )
                 .addFilterAfter(authenticationFilter, UsernamePasswordAuthenticationFilter.class)
