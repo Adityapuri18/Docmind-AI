@@ -1,5 +1,6 @@
 package com.example.DocMind.service;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import com.example.DocMind.config.AppProperties;
 import com.example.DocMind.dto.*;
 import com.example.DocMind.entity.Conversation;
@@ -96,11 +97,23 @@ public class RagService {
     }
 
     // this streams
-    public Flux<String> streamQuestionAnswer(ChatRequestDto requestDto,User user) {
+// This streams
+    public Flux<String> streamQuestionAnswer(ChatRequestDto requestDto, User user) {
+
+        long requestStart = System.nanoTime();
+
         log.info("Streaming query: '{}'", requestDto.getQuestion());
-        String conversationId = requestDto.getConversationId() != null ? requestDto.getConversationId() : UUID.randomUUID().toString();
+
+        String conversationId = requestDto.getConversationId() != null
+                ? requestDto.getConversationId()
+                : UUID.randomUUID().toString();
+
         requestDto.setConversationId(conversationId);
+
         ensureConversationExists(conversationId, user, requestDto.getQuestion());
+
+        // 1. Measure document retrieval time
+        long retrievalStart = System.nanoTime();
 
         List<Document> relevantDocuments = retrieveRelevantDocuments(
                 requestDto.getQuestion(),
@@ -109,17 +122,64 @@ public class RagService {
                 requestDto.getMinSimilarity(),
                 user
         );
+
+        long retrievalTime = (System.nanoTime() - retrievalStart) / 1_000_000;
+
+        log.info("RAG Performance | Document retrieval: {} ms", retrievalTime);
+
+        // 2. Measure context building time
+        long contextStart = System.nanoTime();
+
         String contextText = buildContextString(relevantDocuments);
-//        String userPrompt = buildPrompt(requestDto.getQuestion(), contextText);
+
+        long contextTime = (System.nanoTime() - contextStart) / 1_000_000;
+
+        log.info("RAG Performance | Context building: {} ms", contextTime);
+
+        // 3. Measure time until Gemini sends its first token
+        AtomicBoolean firstTokenReceived = new AtomicBoolean(false);
+
         return chatClient.prompt()
-                .system(s-> s.param("doc_context",contextText))
+                .system(s -> s.param("doc_context", contextText))
                 .user(requestDto.getQuestion())
-                .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, requestDto.getConversationId()))
+                .advisors(a -> a.param(
+                        ChatMemory.CONVERSATION_ID,
+                        requestDto.getConversationId()
+                ))
                 .stream()
                 .content()
-                .concatWith(Flux.just("[DONE]"));
 
+                .doOnNext(token -> {
+                    if (firstTokenReceived.compareAndSet(false, true)) {
 
+                        long firstTokenTime =
+                                (System.nanoTime() - requestStart) / 1_000_000;
+
+                        log.info(
+                                "RAG Performance | First Gemini token: {} ms",
+                                firstTokenTime
+                        );
+                    }
+                })
+
+                .concatWith(Flux.just("[DONE]"))
+
+                // 4. Measure total response time
+                .doFinally(signalType -> {
+
+                    long totalTime =
+                            (System.nanoTime() - requestStart) / 1_000_000;
+
+                    log.info(
+                            "RAG Performance | Total response time: {} ms | Status: {}",
+                            totalTime,
+                            signalType
+                    );
+                })
+
+                .doOnError(error ->
+                        log.error("RAG streaming failed", error)
+                );
     }
 
     private String buildPrompt(@NotBlank(message = "Question cannot be empty") String question, String contextText) {
